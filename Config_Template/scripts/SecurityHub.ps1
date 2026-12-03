@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$HubVersion = '10.10.1'
+$HubVersion = '10.11'
 if (-not $StateFile) { $StateFile = Join-Path $Root 'state\guard_state.json' }
 $CmdDir      = Join-Path $Root 'commands'
 $LogFile     = Join-Path $Root 'logs\guard.log'

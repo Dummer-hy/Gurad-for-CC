@@ -1201,7 +1201,8 @@ function Invoke-Rescue($cfg, [switch]$KeepTask) {
         }
     }
     # 普通上网恢复了，但 Claude 继续封锁（避免误开 Claude 时用真实 IP 直连）；卸载时由 Invoke-Uninstall 解除
-    if ($cfg.blockClaudeWhenOff -ne $false) {
+    # 10.11 起固定开启（配置里写 false 也照样封锁）
+    if ($true) {
         Sync-ClaudeBlockRules $cfg $true
         Set-OffHostsBlock $true $cfg
         Write-Log '关闭保护期间继续阻止 Claude 联网'
