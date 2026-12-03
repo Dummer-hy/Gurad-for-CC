@@ -345,8 +345,10 @@ function New-BCConfigText($S = $null, $Pin = $null, $SubText = $null) {
             # 开发镜像白名单：仅国内 Docker / npm / Maven / pip / apt 镜像主机直连（与 Claude 无关）
             'DOMAIN-SUFFIX,m.daocloud.io,DIRECT', 'DOMAIN-SUFFIX,1ms.run,DIRECT', 'DOMAIN,ccr.ccs.tencentyun.com,DIRECT',
             'DOMAIN,mirror.ccs.tencentyun.com,DIRECT', 'DOMAIN,registry.npmmirror.com,DIRECT', 'DOMAIN,cdn.npmmirror.com,DIRECT',
-            'DOMAIN,maven.aliyun.com,DIRECT', 'DOMAIN,mirrors.aliyun.com,DIRECT',
-            'DOMAIN-SUFFIX,cloud.tencent.com,DIRECT', 'DOMAIN-SUFFIX,qcloud.com,DIRECT', 'DOMAIN-SUFFIX,qcloudimg.com,DIRECT', 'DOMAIN-SUFFIX,myqcloud.com,DIRECT', 'DOMAIN-SUFFIX,tencentcloudapi.com,DIRECT', 'DOMAIN-SUFFIX,tencent-cloud.com,DIRECT', 'DOMAIN-SUFFIX,tencent-cloud.net,DIRECT', 'DOMAIN-SUFFIX,tencent-cloud.cn,DIRECT',
+            'DOMAIN,maven.aliyun.com,DIRECT', 'DOMAIN,mirrors.aliyun.com,DIRECT')) { & $add ('  - ' + $r) }
+        # 自定义规则（控制台「规则」页管理，已校验：不会碰 Claude 与出口检测）
+        foreach ($r in @(Get-BPCustomRuleLines)) { & $add ('  - ' + $r) }
+        foreach ($r in @(
             # 屏蔽 QUIC：节点是 TCP 隧道，QUIC 塞进去遇丢包会严重卡顿，拒绝后浏览器自动改走 TCP
             'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
             # 纯遥测（绝不含 statsig，它是 Claude 登录鉴权所需）

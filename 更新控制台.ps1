@@ -6,7 +6,7 @@
 param([switch]$NoPause)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$SuiteVersion = '10.8'
+$SuiteVersion = '10.10.1'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Start-Process powershell.exe -Verb RunAs -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $PSCommandPath)
@@ -102,6 +102,13 @@ $rbSrc = Join-Path $suite '回退-Claude保护版本.ps1'
 if (Test-Path -LiteralPath $rbSrc) {
     $t = [IO.File]::ReadAllText($rbSrc, [Text.Encoding]::UTF8); [IO.File]::WriteAllText((Join-Path $rbDir 'Rollback.ps1'), $t, $utf8Bom)
     Write-Host '  [OK] 版本回退工具' -ForegroundColor Green
+}
+
+# 10.10 起：自定义规则（控制台「规则」页管理）。没有规则文件时装一份默认的；已有的不覆盖（用户可能改过）
+$crSrc = Join-Path $suite 'Config_Template\custom-rules.json'; $crDst = Join-Path $gr 'custom-rules.json'
+if ((Test-Path -LiteralPath $crSrc) -and -not (Test-Path -LiteralPath $crDst)) {
+    Copy-Item -LiteralPath $crSrc -Destination $crDst -Force
+    Write-Host '  [OK] 默认自定义规则（可在控制台「规则」页增删改）' -ForegroundColor Green
 }
 
 # ---------------------------------------------------------------- 3. 准备内置引擎（不切换、不启动）

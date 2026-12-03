@@ -65,6 +65,9 @@ $script:ProgressFile = Join-Path $script:StateDir 'switch-progress.json'
 $script:HostsPath = Join-Path $env:windir 'System32\drivers\etc\hosts'
 $script:HostsBegin= '# >>> ClaudeGuard BEGIN (自动生成，请勿手动编辑)'
 $script:HostsEnd  = '# <<< ClaudeGuard END'
+# 关闭保护期间阻止 Claude 联网的 hosts 块（与上面的黑洞互不影响，只含 Claude / Anthropic 域名）
+$script:OffHostsBegin = '# >>> ClaudeGuard OFF-BLOCK BEGIN (关闭保护期间阻止 Claude 联网，开启保护时自动移除)'
+$script:OffHostsEnd   = '# <<< ClaudeGuard OFF-BLOCK END'
 
 # ----------------------------------------------------------------------
 # 配置
@@ -94,6 +97,7 @@ function Get-DefaultConfig {
         recoverThreshold  = 2         # 国家错误断网后，需连续确认 KR 的探针次数
         probeUrls         = @('https://api.anthropic.com/cdn-cgi/trace','https://www.cloudflare.com/cdn-cgi/trace','https://1.1.1.1/cdn-cgi/trace')
         ipv6Unbind        = $true
+    blockClaudeWhenOff = $true
         blackholeDomains  = @(
             'claude.ai','www.claude.ai','api.claude.ai','claude.com','www.claude.com',
             'anthropic.com','www.anthropic.com','api.anthropic.com','console.anthropic.com',
@@ -505,6 +509,34 @@ function Set-HostsBlock([bool]$On, $cfg) {
     } | Out-Null
 }
 
+function Set-OffHostsBlock([bool]$On, $cfg) {
+    # 关闭保护期间的 Claude 拦截块：只含黑洞名单里 Claude / Anthropic 的域名
+    $cur = $false; try { $cur = ([System.IO.File]::ReadAllText($script:HostsPath)).Contains($script:OffHostsBegin) } catch {}
+    if ($cur -eq $On) { return }
+    Invoke-Mut ("关闭期间 Claude 拦截（hosts）→ {0}" -f $(if($On){'开启'}else{'关闭'})) {
+        $text = [System.IO.File]::ReadAllText($script:HostsPath)
+        $lines = New-Object System.Collections.Generic.List[string]
+        $skip = $false
+        foreach ($l in ($text -split "`r?`n")) {
+            if ($l.StartsWith($script:OffHostsBegin)) { $skip = $true; continue }
+            if ($l.StartsWith($script:OffHostsEnd))   { $skip = $false; continue }
+            if (-not $skip) { $lines.Add($l) }
+        }
+        while ($lines.Count -gt 0 -and $lines[$lines.Count-1].Trim() -eq '') { $lines.RemoveAt($lines.Count-1) }
+        if ($On) {
+            $lines.Add(''); $lines.Add($script:OffHostsBegin)
+            foreach ($d in @($cfg.blackholeDomains | Where-Object { $_ -match 'claude|anthropic' })) { $lines.Add("0.0.0.0 $d") }
+            $lines.Add($script:OffHostsEnd)
+        }
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        for ($try = 1; $try -le 4; $try++) {
+            try { [System.IO.File]::WriteAllText($script:HostsPath, (($lines -join "`r`n") + "`r`n"), $enc); break }
+            catch { if ($try -eq 4) { throw }; Start-Sleep -Milliseconds 400 }
+        }
+        Clear-DnsClientCache
+    } | Out-Null
+}
+
 # ----------------------------------------------------------------------
 # IPv6：解绑物理网卡（记录以便应急恢复）
 # ----------------------------------------------------------------------
@@ -634,8 +666,13 @@ function New-Check([string]$Id, [string]$Title, [bool]$Ok, [string]$Level, [stri
     return [pscustomobject]@{ id=$Id; title=$Title; ok=$Ok; level=$Level; detail=$Detail }
 }
 
-# 国内开发镜像直连白名单（必须与 sRYohxTjB2to.js 一致）：整条规则精确匹配，宽后缀/其他域名都会判为违规 DIRECT
-$script:DevMirrorDirectRegex = '^\s*-\s*(DOMAIN-SUFFIX,(m\.daocloud\.io|1ms\.run|cloud\.tencent\.com|qcloud\.com|qcloudimg\.com|myqcloud\.com|tencentcloudapi\.com|tencent-cloud\.com|tencent-cloud\.net|tencent-cloud\.cn)|DOMAIN,(ccr\.ccs\.tencentyun\.com|mirror\.ccs\.tencentyun\.com|registry\.npmmirror\.com|cdn\.npmmirror\.com|maven\.aliyun\.com|mirrors\.aliyun\.com)),DIRECT\s*$'
+# 国内开发镜像直连白名单（必须与 sRYohxTjB2to.js 一致）：整条规则精确匹配，宽后缀/其他域名都会判为违规 DIRECT。
+# 用户自己加的直连规则由 BaiyangProfile.ps1 的 Test-BPCustomDirectLine 判断（模块没加载时一律算违规）
+$script:DevMirrorDirectRegex = '^\s*-\s*(DOMAIN-SUFFIX,(m\.daocloud\.io|1ms\.run)|DOMAIN,(ccr\.ccs\.tencentyun\.com|mirror\.ccs\.tencentyun\.com|registry\.npmmirror\.com|cdn\.npmmirror\.com|maven\.aliyun\.com|mirrors\.aliyun\.com)),DIRECT\s*$'
+function Test-CustomDirectLine([string]$Line) {
+    if (-not (Get-Command Test-BPCustomDirectLine -ErrorAction SilentlyContinue)) { return $false }
+    try { return [bool](Test-BPCustomDirectLine $Line) } catch { return $false }
+}
 
 function Test-RuntimeConfig($cfg) {
     $res = @()
@@ -651,7 +688,7 @@ function Test-RuntimeConfig($cfg) {
         if ($section -eq 'proxies' -and ($l -match '^\s*-\s+name:' -or $l -match '^\s*-\s*\{')) { $proxyCount++ }
         if ($section -eq 'rules' -and $l -match 'DIRECT' ) {
             if ($l -notmatch '(IP-CIDR,(127\.|10\.|172\.16\.|192\.168\.|169\.254\.|224\.|255\.255\.255\.255)|DOMAIN-SUFFIX,(baiyang888\.xyz|czzpp\.cn|j396\.com|smirsb\.cn),DIRECT|^\s*-\s*DOMAIN,byang\.oss-ap-southeast-1\.aliyuncs\.com,DIRECT\s*$)' -and
-                $l -notmatch $script:DevMirrorDirectRegex) { $badDirect += $l.Trim() }
+                $l -notmatch $script:DevMirrorDirectRegex -and -not (Test-CustomDirectLine $l)) { $badDirect += $l.Trim() }
         }
     }
     $pinOk = ($proxyCount -eq 1) -and $text.Contains('MATCH,KR-ONLY') -and ($text -notmatch 'type:\s*url-test') -and ($text -notmatch 'GEOIP,') -and ($badDirect.Count -eq 0)
@@ -1102,6 +1139,7 @@ function Invoke-Harden($cfg) {
 
     Set-FirewallBaseline $cfg
     Sync-ClaudeBlockRules $cfg $false
+    Set-OffHostsBlock $false $cfg
     Sync-Ipv6Unbind $cfg
     Set-DefaultOutbound 'Block'
     Clear-DnsClientCache
@@ -1162,6 +1200,12 @@ function Invoke-Rescue($cfg, [switch]$KeepTask) {
             Invoke-Mut ("恢复 IPv6 绑定：{0}" -f $n) { Enable-NetAdapterBinding -Name $n -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue } | Out-Null
         }
     }
+    # 普通上网恢复了，但 Claude 继续封锁（避免误开 Claude 时用真实 IP 直连）；卸载时由 Invoke-Uninstall 解除
+    if ($cfg.blockClaudeWhenOff -ne $false) {
+        Sync-ClaudeBlockRules $cfg $true
+        Set-OffHostsBlock $true $cfg
+        Write-Log '关闭保护期间继续阻止 Claude 联网'
+    }
     Invoke-Mut '清空 DNS 缓存' { Clear-DnsClientCache } | Out-Null
     Invoke-Mut '删除应急状态快照' { Remove-Item -LiteralPath $script:RescueFile -Force -ErrorAction SilentlyContinue } | Out-Null
     Invoke-Mut '清除热切换标记' { Remove-Item -LiteralPath $script:SwitchFile, $script:ProgressFile -Force -ErrorAction SilentlyContinue } | Out-Null
@@ -1214,7 +1258,17 @@ function Invoke-RegisterTask {
 
 function Invoke-Uninstall($cfg) {
     Invoke-Rescue $cfg
+    Invoke-Mut '解除 Claude 封锁规则' { Get-NetFirewallRule -Group $script:RuleGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule } | Out-Null
+    Set-OffHostsBlock $false $cfg
     Invoke-Mut '删除计划任务' { Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false -ErrorAction SilentlyContinue } | Out-Null
+    Invoke-Mut '还原 Clash Verge 服务与桌面快捷方式' {
+        if (Get-Service -Name clash_verge_service -ErrorAction SilentlyContinue) { & sc.exe config clash_verge_service start= auto | Out-Null }
+        $w = New-Object -ComObject WScript.Shell
+        Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Desktop')) -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { (Split-Path -Leaf $w.CreateShortcut($_.FullName).TargetPath) -ieq 'clash-verge.exe' } | ForEach-Object {
+            $b = [IO.File]::ReadAllBytes($_.FullName)
+            if ($b[0x15] -band 0x20) { $b[0x15] = $b[0x15] -band 0xDF; [IO.File]::WriteAllBytes($_.FullName, $b) }
+        }
+    } | Out-Null
 }
 
 function Invoke-Audit {

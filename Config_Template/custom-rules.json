@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "rules": [
+    { "type": "DOMAIN-SUFFIX", "value": "cloud.tencent.com", "action": "DIRECT", "note": "腾讯云（节点连不上）" },
+    { "type": "DOMAIN-SUFFIX", "value": "qcloud.com", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "DOMAIN-SUFFIX", "value": "qcloudimg.com", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "DOMAIN-SUFFIX", "value": "myqcloud.com", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "DOMAIN-SUFFIX", "value": "tencentcloudapi.com", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "DOMAIN-SUFFIX", "value": "tencent-cloud.com", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "DOMAIN-SUFFIX", "value": "tencent-cloud.net", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "DOMAIN-SUFFIX", "value": "tencent-cloud.cn", "action": "DIRECT", "note": "腾讯云" },
+    { "type": "IP-CIDR", "value": "58.213.23.52/32", "action": "DIRECT", "note": "SSH 服务器" },
+    { "type": "DOMAIN-SUFFIX", "value": "fumasoft.com", "action": "DIRECT", "note": "孚盟 CRM 官网" },
+    { "type": "IP-CIDR", "value": "101.37.86.36/32", "action": "DIRECT", "note": "孚盟 CRM 服务器" }
+  ]
+}

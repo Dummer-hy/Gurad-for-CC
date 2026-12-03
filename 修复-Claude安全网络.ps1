@@ -340,6 +340,12 @@ if (-not (Test-Path -LiteralPath $cfgPath) -or -not (Test-Path -LiteralPath $vpP
 . (Join-Path $suite 'Config_Template\scripts\BaiyangProfile.ps1')
 $pin = Get-BPPinnedNode
 $expectCountry = $(if ($pin.country) { $pin.country } else { 'KR' })
+# 自定义规则（控制台「规则」页管理）：没有规则文件时装一份默认的；已有的不覆盖
+$crSrc = Join-Path $suite 'Config_Template\custom-rules.json'; $crDst = Join-Path $guardRoot 'custom-rules.json'
+if ((Test-Path -LiteralPath $crSrc) -and -not (Test-Path -LiteralPath $crDst)) {
+    New-Item -ItemType Directory -Path $guardRoot -Force | Out-Null
+    Copy-Item -LiteralPath $crSrc -Destination $crDst -Force
+}
 [IO.File]::WriteAllText((Join-Path $data 'profiles\sRYohxTjB2to.js'), (Get-BPRenderedJs $pin), (New-Object System.Text.UTF8Encoding($false)))
 Write-Ok ("已写入严格版 sRYohxTjB2to.js（锁定节点：{0} · 期望出口 {1}）" -f $pin.name, $expectCountry)
 

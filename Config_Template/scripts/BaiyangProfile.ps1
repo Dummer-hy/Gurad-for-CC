@@ -133,12 +133,107 @@ function Find-BPNode([string]$Text, $Pin = $null) {
     return $null
 }
 
+# ------------------------------------------------------------------ 自定义规则（控制台「规则」页管理）
+# 与 cg-core\src\custom.rs 逻辑一致：custom-rules.json 只有管理员能写；Claude / 出口检测相关的域名和 IP、过宽的网段一律无效
+$script:BP_CustomFile = Join-Path $script:BP_GuardRoot 'custom-rules.json'
+$script:BP_ProtectedDomains = @('claude.ai', 'claude.com', 'anthropic.com', 'claudeusercontent.com', 'claude.usercontent.com', 'statsig.com', 'statsigapi.net', 'cloudflare.com', 'ipwho.is')
+$script:BP_ProtectedNets = @('160.79.104.0/21', '1.1.1.1/32', '8.8.8.8/32', '198.18.0.0/15')
+
+function ConvertTo-BPCidr([string]$s) {
+    # "a.b.c.d" 或 "a.b.c.d/n" → @(网络地址, 前缀)；无效返回 $null
+    $ip = $s; $len = 32
+    if ($s.Contains('/')) {
+        $p = $s.Split('/', 2); $ip = $p[0]
+        if ($p[1] -notmatch '^\d{1,2}$' -or [int]$p[1] -gt 32) { return $null }
+        $len = [int]$p[1]
+    }
+    $parts = $ip.Split('.')
+    if ($parts.Count -ne 4) { return $null }
+    [uint64]$v = 0
+    foreach ($x in $parts) { if ($x -notmatch '^\d{1,3}$' -or [int]$x -gt 255) { return $null }; $v = $v * 256 + [int]$x }
+    [uint64]$mask = if ($len -eq 0) { 0 } else { (([uint64]4294967295 -shl (32 - $len)) -band [uint64]4294967295) }
+    return @(($v -band $mask), $len)
+}
+
+function Format-BPCidr($c) { $ip = [uint64]$c[0]; return ('{0}.{1}.{2}.{3}/{4}' -f ($ip -shr 24), (($ip -shr 16) -band 255), (($ip -shr 8) -band 255), ($ip -band 255), $c[1]) }
+
+function Test-BPCustomRule([string]$Type, [string]$Value, [string]$Action) {
+    # 合格返回规范化后的内容（小写域名 / 网络地址/前缀），不合格返回 $null
+    $Type = $Type.Trim().ToUpperInvariant(); $Action = $Action.Trim().ToUpperInvariant()
+    if (@('DOMAIN-SUFFIX', 'DOMAIN', 'IP-CIDR') -cnotcontains $Type -or @('DIRECT', 'REJECT') -cnotcontains $Action) { return $null }
+    $raw = $Value.Trim().TrimEnd('.').ToLowerInvariant()
+    if (-not $raw) { return $null }
+    if ($Type -eq 'IP-CIDR') {
+        $c = ConvertTo-BPCidr $raw
+        if (-not $c) { return $null }
+        if ($c[1] -lt $(if ($Action -eq 'DIRECT') { 16 } else { 8 })) { return $null }
+        foreach ($p in $script:BP_ProtectedNets) {
+            $n = ConvertTo-BPCidr $p; $l = [Math]::Min($c[1], $n[1])
+            [uint64]$m = if ($l -eq 0) { 0 } else { (([uint64]4294967295 -shl (32 - $l)) -band [uint64]4294967295) }
+            if (($c[0] -band $m) -eq ($n[0] -band $m)) { return $null }
+        }
+        return (Format-BPCidr $c)
+    }
+    $d = $raw
+    if ($d.StartsWith('*.')) { $d = $d.Substring(2) } elseif ($d.StartsWith('.')) { $d = $d.Substring(1) }
+    if ($d.Length -gt 253 -or -not $d.Contains('.')) { return $null }
+    $allNum = $true
+    foreach ($l in $d.Split('.')) {
+        if ($l -cnotmatch '^[a-z0-9-]{1,63}$' -or $l.StartsWith('-') -or $l.EndsWith('-')) { return $null }
+        if ($l -cnotmatch '^\d+$') { $allNum = $false }
+    }
+    if ($allNum) { return $null }
+    foreach ($p in $script:BP_ProtectedDomains) {
+        if ($d -eq $p -or $d.EndsWith('.' + $p) -or ($Type -eq 'DOMAIN-SUFFIX' -and $p.EndsWith('.' + $d))) { return $null }
+    }
+    return $d
+}
+
+function Get-BPCustomRuleLines {
+    # 运行配置里要加的规则行（两种引擎共用，顺序与列表一致；无效 / 重复的跳过，最多 200 条）
+    $out = New-Object System.Collections.Generic.List[string]; $seen = @{}
+    try {
+        if (-not (Test-Path -LiteralPath $script:BP_CustomFile)) { return @() }
+        $j = [IO.File]::ReadAllText($script:BP_CustomFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($r in @($j.rules)) {
+            if (-not $r -or $out.Count -ge 200) { continue }
+            $t = ([string]$r.type).Trim().ToUpperInvariant(); $a = ([string]$r.action).Trim().ToUpperInvariant()
+            $v = Test-BPCustomRule $t ([string]$r.value) $a
+            if (-not $v -or $seen.ContainsKey("$t,$v")) { continue }
+            $seen["$t,$v"] = $true
+            $out.Add($(if ($t -eq 'IP-CIDR') { "IP-CIDR,$v,$a,no-resolve" } else { "$t,$v,$a" }))
+        }
+    } catch {}
+    return @($out)
+}
+
+function Test-BPCustomDirectLine([string]$Line) {
+    # 守护核对运行配置用：这一行是不是一条合格的自定义直连规则（按“是否合格”判断，不看是否在列表里）
+    $t = $Line.Trim()
+    if (-not $t.StartsWith('-')) { return $false }
+    $p = @($t.Substring(1).Trim().Split(',') | ForEach-Object { $_.Trim() })
+    if ($p.Count -eq 3 -and $p[0] -ne 'IP-CIDR' -and $p[2] -eq 'DIRECT') { return ((Test-BPCustomRule $p[0] $p[1] $p[2]) -ceq $p[1]) }
+    if ($p.Count -eq 4 -and $p[0] -eq 'IP-CIDR' -and $p[2] -eq 'DIRECT' -and $p[3] -eq 'no-resolve') { return ((Test-BPCustomRule $p[0] $p[1] $p[2]) -ceq $p[1]) }
+    return $false
+}
+
+function Add-BPCustomRules([string]$Text, $Rules) {
+    # 把自定义规则插到模板「// @CUSTOM-RULES」那一行下面（缩进、换行符与模板一致）
+    $Rules = @($Rules)
+    if ($Rules.Count -eq 0) { return $Text }
+    $m = [regex]::Match($Text, '(?m)^([ \t]*)// @CUSTOM-RULES[^\r\n]*')
+    if (-not $m.Success) { return $Text }
+    $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $ins = -join ($Rules | ForEach-Object { $nl + $m.Groups[1].Value + "'" + $_ + "'," })
+    return $Text.Substring(0, $m.Index + $m.Length) + $ins + $Text.Substring($m.Index + $m.Length)
+}
+
 function Get-BPRenderedJs($Pin = $null) {
-    # 严格规则脚本 = 模板 + 写入锁定节点；默认韩国节点时与模板完全一致
+    # 严格规则脚本 = 模板 + 自定义规则 + 写入锁定节点；默认韩国节点且没有自定义规则时与模板完全一致
     if (-not $Pin) { $Pin = Get-BPPinnedNode }
     $tpl = Get-BPTemplateJs
     if (-not $tpl) { return $null }
-    $t = [IO.File]::ReadAllText($tpl, [Text.Encoding]::UTF8)
+    $t = Add-BPCustomRules ([IO.File]::ReadAllText($tpl, [Text.Encoding]::UTF8)) (Get-BPCustomRuleLines)
     $fz = @($Pin.fuzzy | Where-Object { $_ })
     if ($Pin.name -eq $script:BP_DefaultPinName -and ($fz -join '|') -eq ($script:BP_DefaultPinFuzzy -join '|')) { return $t }
     $esc = { param($s) "'" + ($s -replace '\\', '\\' -replace "'", "\'") + "'" }

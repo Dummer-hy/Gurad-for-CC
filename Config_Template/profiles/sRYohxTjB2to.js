@@ -1,11 +1,11 @@
 // =====================================================================
-// Clash Verge 增强脚本 —— 「钉死单个节点 · 零回落直连」严格版 v10
+// Clash Verge 增强脚本 —— 「钉死单个节点 · 零回落直连」严格版 v11
 //
 // 设计目标（只允许断开，不允许回落直连）：
 //   1. 整个配置里只保留 1 个节点（默认 V3-【双ISP家庭网络】韩国，可在「Claude 保护」里切换）。
 //      其余节点、自动选择、测速组一律删除，界面上无法误切到别的出口；锁定的节点不在订阅里 = 全断。
 //   2. 规则只有：局域网直连 / 白羊订阅 API 域名直连(仅用于入口端口变更后的自愈) /
-//      国内开发镜像主机直连(Docker/npm/Maven/pip/apt，精确主机名白名单) / 腾讯云直连 /
+//      国内开发镜像主机直连(Docker/npm/Maven/pip/apt，精确主机名白名单) / 用户自定义的直连与拦截 /
 //      屏蔽 QUIC / 其余一律 KR-ONLY。没有 GEOIP CN，没有国内直连名单，没有 DIRECT 兜底。
 //   3. DNS 全部走 fake-ip；真实解析通过 KR-ONLY 内的 DoH，不向国内/运营商明文查询。
 //      只有解析中继域名本身（proxy-server-nameserver）走国内 DoH（IP 直连、加密），
@@ -71,15 +71,7 @@ function main(config, profileName) {
       'DOMAIN,cdn.npmmirror.com,DIRECT',
       'DOMAIN,maven.aliyun.com,DIRECT',
       'DOMAIN,mirrors.aliyun.com,DIRECT',
-      // 腾讯云：锁定节点连不上腾讯云，只放行腾讯云本身直连（QQ / QQ 邮箱照旧走节点）
-      'DOMAIN-SUFFIX,cloud.tencent.com,DIRECT',
-      'DOMAIN-SUFFIX,qcloud.com,DIRECT',
-      'DOMAIN-SUFFIX,qcloudimg.com,DIRECT',
-      'DOMAIN-SUFFIX,myqcloud.com,DIRECT',
-      'DOMAIN-SUFFIX,tencentcloudapi.com,DIRECT',
-      'DOMAIN-SUFFIX,tencent-cloud.com,DIRECT',
-      'DOMAIN-SUFFIX,tencent-cloud.net,DIRECT',
-      'DOMAIN-SUFFIX,tencent-cloud.cn,DIRECT',
+      // @CUSTOM-RULES 自定义规则（「Claude 保护」规则页管理，写入 Clash Verge 时插在这一行下面）
       // 屏蔽 QUIC：节点是 VLESS over TCP，QUIC 塞进 TCP 隧道遇丢包会严重卡顿；
       // 拒绝后浏览器/Electron 立即改走 HTTP/2(TCP)，首屏与长连接都更稳更快
       'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
